@@ -20,6 +20,21 @@ from loguru import logger
 
 from .clients import make_client
 from .config import Account, Settings
+from .prompt import _content_text, image_urls
+
+
+def _canonical_content(content: Any) -> Any:
+    """Normalise string vs typed-text-part list so history keys match across clients."""
+    if content is None or isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        try:
+            text = _content_text(content)
+            images = image_urls(content)
+            return {"text": text, "images": images} if images else text
+        except Exception:
+            return content
+    return content
 
 
 def history_key(model: str, messages: list[dict[str, Any]]) -> str:
@@ -35,7 +50,7 @@ def history_key(model: str, messages: list[dict[str, Any]]) -> str:
             "messages": [
                 {
                     "role": message.get("role"),
-                    "content": message.get("content"),
+                    "content": _canonical_content(message.get("content")),
                     "tool_calls": message.get("tool_calls"),
                     "tool_call_id": message.get("tool_call_id"),
                 }
@@ -184,7 +199,11 @@ class Pool:
         self._chats.pop(key, None)
 
     def chat_count(self) -> int:
-        return len(self._chats)
+        seen: set[Any] = set()
+        for chat in self._chats.values():
+            cid = chat.metadata[0] if chat.metadata else None
+            seen.add((chat.account_id, cid) if cid else id(chat))
+        return len(seen)
 
     def schedule_delete(self, account_id: str, cid: str) -> None:
         """Queue one Google-side chat for deletion; nothing is deleted while a turn is running."""
@@ -213,12 +232,16 @@ class Pool:
         ttl = self.settings.auto_delete_ttl
         now = time.time()
         expired = [(key, chat) for key, chat in self._chats.items() if now - chat.last_used > ttl]
+        seen_cids: set[tuple[str, str]] = set()
+        removed_ids: set[int] = set()
         for key, chat in expired:
             self._chats.pop(key, None)
+            removed_ids.add(id(chat))
             cid = chat.metadata[0] if chat.metadata else None
-            if chat.auto_delete and cid:
+            if chat.auto_delete and cid and (chat.account_id, cid) not in seen_cids:
+                seen_cids.add((chat.account_id, cid))
                 self.schedule_delete(chat.account_id, cid)
-        return len(expired)
+        return len(removed_ids)
 
     # -- read-only views ------------------------------------------------------------------
 
@@ -285,6 +308,6 @@ class Pool:
                 }
                 for account_id in self._order
             },
-            "chats": len(self._chats),
+            "chats": self.chat_count(),
             "closed": self._closed,
         }

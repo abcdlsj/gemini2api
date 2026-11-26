@@ -367,11 +367,16 @@ def _temporary_flag(body: dict[str, Any], settings: Settings) -> bool:
     return settings.temporary
 
 
+def _effort_enables_thinking(effort: str) -> bool:
+    return effort.strip().lower() not in {"none", "minimal", "low", "off", "false"}
+
+
 def _thinking_flag(body: dict[str, Any], settings: Settings) -> bool:
     """Whether this turn asks for extended thinking.
 
-    Accepts `thinking: true/false`, `thinking: {enabled: ...}`, or the OpenAI `reasoning.effort`
-    field, so a caller can turn it on per request instead of restarting the server.
+    Accepts `thinking: true/false`, `thinking: {enabled/effort}`, OpenAI Chat Completions
+    `reasoning_effort`, and Responses API `reasoning: {effort}`, so a caller can turn it
+    on per request instead of restarting the server.
     """
     raw = body.get("thinking")
     if isinstance(raw, bool):
@@ -380,10 +385,24 @@ def _thinking_flag(body: dict[str, Any], settings: Settings) -> bool:
         if isinstance(raw.get("enabled"), bool):
             return raw["enabled"]
         effort = raw.get("effort")
-        if isinstance(effort, str):
-            return effort.lower() not in {"none", "minimal", "low"}
-    elif isinstance(raw, str):
-        return raw.lower() not in {"none", "minimal", "low", "off", "false"}
+        if isinstance(effort, str) and effort.strip():
+            return _effort_enables_thinking(effort)
+    elif isinstance(raw, str) and raw.strip():
+        return _effort_enables_thinking(raw)
+
+    reasoning_effort = body.get("reasoning_effort")
+    if isinstance(reasoning_effort, str) and reasoning_effort.strip():
+        return _effort_enables_thinking(reasoning_effort)
+
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, bool):
+        return reasoning
+    if isinstance(reasoning, dict):
+        if isinstance(reasoning.get("enabled"), bool):
+            return reasoning["enabled"]
+        effort = reasoning.get("effort")
+        if isinstance(effort, str) and effort.strip():
+            return _effort_enables_thinking(effort)
     return settings.default_thinking
 
 
@@ -489,6 +508,12 @@ async def _run_turn(pool: Pool, body: dict[str, Any], *, endpoint: str) -> dict[
     except prompts.PromptError as exc:
         raise _error(502, str(exc), "server_error") from exc
 
+    citations = [
+        {"title": citation.title, "url": citation.url}
+        for citation in (output.citations or [])
+        if getattr(citation, "url", None)
+    ]
+
     # A temporary chat is never recorded: continuing it is not possible, so claiming to hold it
     # would only mislead the next request into sending a fragment of the conversation.
     if temporary:
@@ -500,27 +525,32 @@ async def _run_turn(pool: Pool, body: dict[str, Any], *, endpoint: str) -> dict[
             "content": content,
             "calls": reply.calls,
             "thoughts": output.thoughts or None,
-            "citations": [],
+            "citations": citations,
             "images": [image.url for image in (output.images or []) if getattr(image, "url", None)],
             "elapsed": round(time.time() - started, 3),
             "prompt_chars": len(sent),
             "reply_chars": len(reply.text),
         }
 
-    # Record this turn's whole history, not only the first one: each later turn then matches a
-    # longer prefix, so the amount sent to Google keeps shrinking as a conversation grows.
+    # Record both the request history and the history *including* this assistant reply:
+    # on the next turn, a standard client replays `[..., assistant_reply, next_user]`,
+    # so matching the extended key avoids re-sending the assistant message Gemini already holds.
     metadata = list(session.metadata)
-    pool.store_chat(
-        history_key(model, messages),
-        StoredChat(
-            account_id=account_id,
-            metadata=metadata,
-            model=model,
-            turns=(stored.turns + 1) if stored else 1,
-            auto_delete=pool.settings.chat_mode == "auto_delete",
-            tools_digest=current_tools_digest,
-        ),
+    next_turns = (stored.turns + 1) if stored else 1
+    auto_delete = pool.settings.chat_mode == "auto_delete"
+    record = StoredChat(
+        account_id=account_id,
+        metadata=metadata,
+        model=model,
+        turns=next_turns,
+        auto_delete=auto_delete,
+        tools_digest=current_tools_digest,
     )
+    pool.store_chat(history_key(model, messages), record)
+    assistant_record: dict[str, Any] = {"role": "assistant", "content": content or None}
+    if reply.calls:
+        assistant_record["tool_calls"] = reply.calls
+    pool.store_chat(history_key(model, [*messages, assistant_record]), record)
     if stored is not None and history_key(model, messages) != history_key(
         model, messages[: stored.matched_messages]
     ):
@@ -536,11 +566,7 @@ async def _run_turn(pool: Pool, body: dict[str, Any], *, endpoint: str) -> dict[
         "content": content,
         "calls": reply.calls,
         "thoughts": output.thoughts or None,
-        "citations": [
-            {"title": citation.title, "url": citation.url}
-            for citation in (output.citations or [])
-            if getattr(citation, "url", None)
-        ],
+        "citations": citations,
         "images": [image.url for image in (output.images or []) if getattr(image, "url", None)],
         "elapsed": round(time.time() - started, 3),
         # Character counts, not tokens: the web app reports no usage at all.

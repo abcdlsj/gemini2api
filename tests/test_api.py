@@ -247,6 +247,36 @@ def test_thinking_is_selectable_per_request():
             },
         )
         assert _recorder["thinking"] is False
+        client.post(
+            "/v1/chat/completions",
+            headers=_auth(),
+            json={
+                "model": "gemini-pro-web",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning": {"effort": "high"},
+            },
+        )
+        assert _recorder["thinking"] is True
+        client.post(
+            "/v1/chat/completions",
+            headers=_auth(),
+            json={
+                "model": "gemini-pro-web",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "medium",
+            },
+        )
+        assert _recorder["thinking"] is True
+        client.post(
+            "/v1/chat/completions",
+            headers=_auth(),
+            json={
+                "model": "gemini-pro-web",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "none",
+            },
+        )
+        assert _recorder["thinking"] is False
 
 
 def test_a_tool_call_reply_is_returned_as_tool_calls():
@@ -477,7 +507,11 @@ class _FakePool:
         self._chats.pop(key, None)
 
     def chat_count(self) -> int:
-        return len(self._chats)
+        seen: set[Any] = set()
+        for chat in self._chats.values():
+            cid = chat.metadata[0] if chat.metadata else None
+            seen.add((chat.account_id, cid) if cid else id(chat))
+        return len(seen)
 
     def schedule_delete(self, account_id: str, cid: str) -> None:
         return None
@@ -1219,3 +1253,42 @@ def test_compact_tool_prompt_still_enforces_max_chars():
             compact_tools=True,
             max_chars=len(compact) - 1,
         )
+
+
+def test_bare_chat_sends_plain_user_text_without_conversation_markers():
+    rendered = prompts.build_prompt([{"role": "user", "content": "Hello, how is the weather?"}])
+    assert rendered == "Hello, how is the weather?"
+    assert "[Conversation]" not in rendered
+    assert "[User]" not in rendered
+    assert "[Assistant]" not in rendered
+
+
+def test_reused_plain_chat_does_not_resend_assistant_reply_or_markers():
+    _recorder["reply"] = "Sunny today."
+    first = [{"role": "user", "content": [{"type": "text", "text": "How is the weather today?"}]}]
+    with _client() as client:
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers=_auth(),
+            json={"model": "gemini-pro-web", "messages": first},
+        )
+        first_prompt = _recorder["prompt"]
+        assistant_text = r1.json()["choices"][0]["message"]["content"]
+        second = [
+            *first,
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": [{"type": "text", "text": "And tomorrow?"}]},
+        ]
+        client.post(
+            "/v1/chat/completions",
+            headers=_auth(),
+            json={"model": "gemini-pro-web", "messages": second},
+        )
+        second_prompt = _recorder["prompt"]
+        chat_count = client.get("/v1/chats", headers=_auth()).json()["count"]
+
+    assert first_prompt == "How is the weather today?"
+    assert second_prompt == "And tomorrow?"
+    assert "Sunny today" not in second_prompt
+    assert "[Conversation]" not in second_prompt
+    assert chat_count == 1

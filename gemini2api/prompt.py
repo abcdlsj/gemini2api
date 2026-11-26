@@ -224,6 +224,7 @@ def build_prompt(
             raise PromptError("system must be a string or a sequence of strings")
 
     transcript: list[str] = []
+    sole_user_text: str | None = None
     # A call id belongs to the assistant message that issued it; the results that follow refer
     # back to it by id only, so the ids are kept alongside the transcript for the model.
     for message in messages:
@@ -235,9 +236,11 @@ def build_prompt(
             add_system(text)
             continue
         if role == "user":
+            sole_user_text = text if not transcript else None
             transcript.append(f"{USER_MARK}\n{text}")
             continue
         if role == "assistant":
+            sole_user_text = None
             calls = message.get("tool_calls") or []
             rendered = text
             if calls:
@@ -254,6 +257,7 @@ def build_prompt(
             transcript.append(f"{ASSISTANT_MARK}\n{rendered}")
             continue
         if role == "tool":
+            sole_user_text = None
             call_id = message.get("tool_call_id") or ""
             name = message.get("name") or ""
             # JSON quoting keeps caller text from forging a role marker of its own.
@@ -285,11 +289,16 @@ def build_prompt(
             "pass on. Say so plainly if they matter; never invent what an unseen image shows."
         )
 
-    prompt = ""
-    if preamble:
-        prompt += "[System instructions]\n" + "\n\n".join(preamble) + "\n\n"
-    prompt += "[Conversation]\n" + "\n\n".join(transcript)
-    prompt += f"\n\n{ASSISTANT_MARK}\n"
+    # A bare single user turn with no system instructions, tools, or structured schema
+    # goes straight to Gemini without synthetic [Conversation]/[User]/[Assistant] markers.
+    if not preamble and len(transcript) == 1 and sole_user_text is not None:
+        prompt = sole_user_text
+    else:
+        prompt = ""
+        if preamble:
+            prompt += "[System instructions]\n" + "\n\n".join(preamble) + "\n\n"
+        prompt += "[Conversation]\n" + "\n\n".join(transcript)
+        prompt += f"\n\n{ASSISTANT_MARK}\n"
 
     if len(prompt) > max_chars:
         raise PromptError(
