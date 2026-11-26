@@ -425,16 +425,17 @@ class _FakeSession:
         uploaded = list(files or [])
         _recorder["file_count"] = len(uploaded)
         _recorder["file_bytes"] = uploaded[0].read() if uploaded else b""
-        return _FakeOutput(_recorder.get("reply", "hello"))
+        return _FakeOutput(_recorder.get("reply", "hello"), _recorder.get("citations"))
 
 
 class _FakeOutput:
     thoughts: str | None = None
-    citations: ClassVar[list[Any]] = []
+    citations: list[Any]
     images: ClassVar[list[Any]] = []
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, citations: list[Any] | None = None) -> None:
         self.text = text
+        self.citations = list(citations or [])
 
 
 class _FakeClient:
@@ -1292,3 +1293,39 @@ def test_reused_plain_chat_does_not_resend_assistant_reply_or_markers():
     assert "Sunny today" not in second_prompt
     assert "[Conversation]" not in second_prompt
     assert chat_count == 1
+
+
+def test_citations_resolve_inline_markers_and_append_sources_block():
+    class _Cite:
+        def __init__(self, cid: int, title: str, url: str) -> None:
+            self.id = cid
+            self.title = title
+            self.url = url
+
+    _recorder["reply"] = "Shanghai is sunny today [cite: 1, 2]."
+    _recorder["citations"] = [
+        _Cite(1, "CMA Weather", "https://weather.example.com/sh"),
+        _Cite(2, "Forecast [Daily]", "https://forecast.example.org/today"),
+        _Cite(3, "Duplicate", "https://weather.example.com/sh"),
+    ]
+    try:
+        with _client() as client:
+            r = client.post(
+                "/v1/chat/completions",
+                headers=_auth(),
+                json={
+                    "model": "gemini-pro-web",
+                    "messages": [{"role": "user", "content": "Weather in Shanghai?"}],
+                },
+            )
+            assert r.status_code == 200
+            msg = r.json()["choices"][0]["message"]
+            content = msg["content"]
+            assert "[cite:" not in content
+            assert "[1](https://weather.example.com/sh)" in content
+            assert "[2](https://forecast.example.org/today)" in content
+            assert "Sources:\n- [1] [CMA Weather](https://weather.example.com/sh)" in content
+            assert "- [2] [Forecast (Daily)](https://forecast.example.org/today)" in content
+            assert len(msg["annotations"]) == 2
+    finally:
+        _recorder.pop("citations", None)

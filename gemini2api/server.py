@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 import time
 import uuid
@@ -421,6 +422,84 @@ def _model_name(body: dict[str, Any]) -> str:
     return model
 
 
+_CITE_MARKER_RE = re.compile(r"\[cite:\s*([0-9,\s]+)\]")
+_TRAILING_SOURCES_RE = re.compile(
+    r"(?:\n|^)(?:Sources|References|来源)[:\uff1a]\s*\n", re.IGNORECASE
+)
+
+
+def _clean_citation_title(title: str | None, url: str) -> str:
+    cleaned = " ".join((title or "").split()).replace("[", "(").replace("]", ")")
+    return cleaned or url
+
+
+def _collect_citations(raw: Any) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    """Normalise and deduplicate Gemini web citations while keeping id -> url mappings."""
+    items: list[dict[str, Any]] = []
+    by_url: dict[str, dict[str, Any]] = {}
+    id_map: dict[int, str] = {}
+    for citation in raw or []:
+        url = (getattr(citation, "url", None) or "").strip()
+        if not url or not url.startswith(("http://", "https://")):
+            continue
+        cid = getattr(citation, "id", None)
+        if isinstance(cid, int) and cid > 0:
+            id_map.setdefault(cid, url)
+        title = _clean_citation_title(getattr(citation, "title", None), url)
+        existing = by_url.get(url)
+        if existing is not None:
+            if existing["title"] == url and title != url:
+                existing["title"] = title
+            continue
+        entry: dict[str, Any] = {"title": title, "url": url}
+        if isinstance(cid, int) and cid > 0:
+            entry["id"] = cid
+        by_url[url] = entry
+        items.append(entry)
+    return items, id_map
+
+
+def _append_citations(
+    content: str,
+    citations: list[dict[str, Any]],
+    id_map: dict[int, str],
+    *,
+    structured: bool,
+    has_calls: bool,
+) -> str:
+    """Resolve `[cite: N]` markers and append a minimal markdown Sources block.
+
+    Standard OpenAI clients (including Pi SDK) ignore `delta.annotations`, so embedding
+    clean markdown citations into prose replies ensures sources survive streaming, history
+    persistence, and CLI/GUI rendering without breaking JSON or tool-call turns.
+    """
+    if not content.strip() or not citations or structured or has_calls:
+        return content
+
+    def replace_marker(match: re.Match[str]) -> str:
+        parts: list[str] = []
+        for token in match.group(1).split(","):
+            token = token.strip()
+            if not token.isdigit():
+                continue
+            num = int(token)
+            url = id_map.get(num)
+            parts.append(f"[{num}]({url})" if url else f"[{num}]")
+        return " ".join(parts) if parts else match.group(0)
+
+    resolved = _CITE_MARKER_RE.sub(replace_marker, content).rstrip()
+    if _TRAILING_SOURCES_RE.search(resolved[-400:]):
+        return resolved
+
+    lines = ["", "", "Sources:"]
+    for idx, item in enumerate(citations, start=1):
+        label_id = item.get("id") or idx
+        title = item["title"]
+        url = item["url"]
+        lines.append(f"- [{label_id}] [{title}]({url})")
+    return resolved + "\n".join(lines)
+
+
 async def _run_turn(pool: Pool, body: dict[str, Any], *, endpoint: str) -> dict[str, Any]:
     """One Gemini turn: reuse the matching chat if it exists, otherwise open a new one."""
     model = _model_name(body)
@@ -508,11 +587,14 @@ async def _run_turn(pool: Pool, body: dict[str, Any], *, endpoint: str) -> dict[
     except prompts.PromptError as exc:
         raise _error(502, str(exc), "server_error") from exc
 
-    citations = [
-        {"title": citation.title, "url": citation.url}
-        for citation in (output.citations or [])
-        if getattr(citation, "url", None)
-    ]
+    citations, citation_ids = _collect_citations(output.citations)
+    content = _append_citations(
+        content,
+        citations,
+        citation_ids,
+        structured=response_format is not None,
+        has_calls=bool(reply.calls),
+    )
 
     # A temporary chat is never recorded: continuing it is not possible, so claiming to hold it
     # would only mislead the next request into sending a fragment of the conversation.
