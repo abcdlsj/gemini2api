@@ -1329,3 +1329,24 @@ def test_citations_resolve_inline_markers_and_append_sources_block():
             assert len(msg["annotations"]) == 2
     finally:
         _recorder.pop("citations", None)
+
+
+def test_structured_output_strips_elicitations_group_before_json_validation():
+    _recorder["reply"] = (
+        '{"ok": true}\n\n'
+        '<ElicitationsGroup message="More:">'
+        '<Elicitation label="Next" query="Tell me more"/>'
+        "</ElicitationsGroup>"
+    )
+    with _client() as client:
+        r = client.post(
+            "/v1/chat/completions",
+            headers=_auth(),
+            json={
+                "model": "gemini-pro-web",
+                "messages": [{"role": "user", "content": "Return JSON"}],
+                "response_format": {"type": "json_object"},
+            },
+        )
+        assert r.status_code == 200
+        assert json.loads(r.json()["choices"][0]["message"]["content"]) == {"ok": True}

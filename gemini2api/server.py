@@ -426,6 +426,9 @@ _CITE_MARKER_RE = re.compile(r"\[cite:\s*([0-9,\s]+)\]")
 _TRAILING_SOURCES_RE = re.compile(
     r"(?:\n|^)(?:Sources|References|来源)[:\uff1a]\s*\n", re.IGNORECASE
 )
+_ELICITATIONS_RE = re.compile(
+    r"<ElicitationsGroup\b[^>]*>[\s\S]*?</ElicitationsGroup>", re.IGNORECASE
+)
 
 
 def _clean_citation_title(title: str | None, url: str) -> str:
@@ -581,9 +584,14 @@ async def _run_turn(pool: Pool, body: dict[str, Any], *, endpoint: str) -> dict[
         raise _upstream_error(exc) from exc
 
     reply = prompts.parse_reply(output.text or "")
+    reply_text = reply.text
+    if response_format is not None or reply.calls:
+        # Gemini web sometimes appends `<ElicitationsGroup>` follow-up widgets even on
+        # structured or tool-call turns; strip them before JSON validation.
+        reply_text = _ELICITATIONS_RE.sub("", reply_text).strip()
     try:
         prompts.check_calls(reply.calls, tools, choice)
-        content = prompts.validate_structured(reply.text, response_format)
+        content = prompts.validate_structured(reply_text, response_format)
     except prompts.PromptError as exc:
         raise _error(502, str(exc), "server_error") from exc
 
