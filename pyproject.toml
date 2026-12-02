@@ -11,7 +11,9 @@ dependencies = [
     "uvicorn>=0.30",
     "pyyaml>=6.0",
     "jsonschema>=4.21",
-    "gemini-webapi>=2.1.1,<3",
+    # 2.1.1 plus the tool flag 4 Neon and 4 Carbon need for Google Search
+    # (HanaokaYuzu/Gemini-API#385). Back to the PyPI release once it ships.
+    "gemini-webapi @ git+https://github.com/abcdlsj/Gemini-API@5708b0a9c8ec04985077fa32e5ef2e80aeeb65a5",
 ]
 
 [project.optional-dependencies]

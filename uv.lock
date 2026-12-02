@@ -220,17 +220,13 @@ wheels = [
 
 [[package]]
 name = "gemini-webapi"
-version = "2.1.1"
-source = { registry = "https://pypi.org/simple" }
+version = "2.1.1.post1"
+source = { git = "https://github.com/abcdlsj/Gemini-API?rev=5708b0a9c8ec04985077fa32e5ef2e80aeeb65a5#5708b0a9c8ec04985077fa32e5ef2e80aeeb65a5" }
 dependencies = [
     { name = "curl-cffi" },
     { name = "loguru" },
     { name = "orjson" },
     { name = "pydantic" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/92/37/8725aae8c10a359a00469eae4c20e2de58dfbd8ac8a558742a2541147e93/gemini_webapi-2.1.1.tar.gz", hash = "sha256:4a9a5dc6a2ecb38c884e59ac651866a11d158dd5b65303a2d581ca1e1ee02a5f", size = 336245, upload-time = "2026-08-27T22:57:00.98Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/fd/de79a13625a25fc9cf1f18318bb6cb4772741a89b1f042784b4e65de2df1/gemini_webapi-2.1.1-py3-none-any.whl", hash = "sha256:9192455580ad3eb0c6c0600df5962cc3bd40d9e311150c3f043c8a376e69680e", size = 116208, upload-time = "2026-08-27T22:56:59.484Z" },
 ]
 
 [[package]]
@@ -255,7 +251,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "gemini-webapi", specifier = ">=2.1.1,<3" },
+    { name = "gemini-webapi", git = "https://github.com/abcdlsj/Gemini-API?rev=5708b0a9c8ec04985077fa32e5ef2e80aeeb65a5" },
     { name = "httpx", marker = "extra == 'dev'" },
     { name = "jsonschema", specifier = ">=4.21" },
     { name = "pytest", marker = "extra == 'dev'" },
